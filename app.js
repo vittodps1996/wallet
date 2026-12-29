@@ -96,9 +96,15 @@ const opts=(list,sel)=>list.map(([v,l])=>`<option value="${esc(v)}" ${v===sel?'s
 const accOpts=s=>opts(S.accounts.map(a=>[a.id,a.name]),s);
 const catOpts=(s,kinds)=>opts(S.categories.filter(c=>kinds.includes(c.kind)).map(c=>[c.name,c.name]),s);
 
+/* round-ups: a payment sends the difference to the next pound into the chosen pot */
+const roundUp=n=>n>0?((100-Math.round(n*100)%100)%100)/100:0;
+const linkedRound=id=>S.tx.find(t=>t.roundOf===id);
+function setRoundUp(p,on){const old=linkedRound(p.id);if(old?.key)return;if(old)S.tx=S.tx.filter(x=>x!==old);
+ const a=acc(p.acc),to=a&&acc(a.roundTo),n=roundUp(p.amt);
+ if(on&&p.type==='expense'&&to&&to!==a&&n)S.tx.push(withFx({id:uid(),type:'transfer',acc:a.id,to:to.id,cat:'Transfer',desc:'Round up',amt:n,date:p.date,roundOf:p.id}))}
 function editTx(t,preset){
  const isNew=!t;t=t||{type:'expense',amt:'',desc:'',cat:'Groceries',acc:S.accounts[0].id,date:today(),...preset};
- let type=t.type,cur=t.eur?'EUR':curOf(t.acc),touched=false,tagTouched=!isNew;
+ let type=t.type,cur=t.eur?'EUR':curOf(t.acc),touched=false,tagTouched=!isNew,ru=isNew||!!linkedRound(t.id);
  const draw=()=>{
   const el=(id,d)=>$('#'+id)?.value??d;
   const v={amt:el('amt',t.eur??t.amt),desc:el('desc',t.desc),date:el('date',t.date),a:el('a',t.acc),to:el('to',t.to),c:el('c',t.cat),tag:el('tag',t.tag||''),
@@ -117,9 +123,13 @@ function editTx(t,preset){
   ${type==='expense'?`<label>Trip or tag</label><select id="tag">${opts([['','None'],...(S.tags||[]).map(g=>[g.name,g.name])],v.tag)}</select>`:''}
   <label>Description</label><input id="desc" value="${esc(v.desc)}">
   <label>Date</label><input id="date" type="date" value="${esc(v.date)}">
+  <label id="rul" style="display:none;gap:10px;align-items:center"><input type="checkbox" id="ru" ${ru?'checked':''}> <span id="rut"></span></label>
   <button class="p" id="ok">Save</button>${isNew?'':'<button class="g x" id="del">Delete</button>'}`);
+  const showRound=()=>{const a=acc($('#a').value),to=type==='expense'&&a&&acc(a.roundTo),n=to?roundUp(num($('#other')?$('#other').value:$('#amt').value)):0;
+   $('#rul').style.display=n?'flex':'none';if(n)$('#rut').textContent=`Round up ${money(n,a.cur)} into ${to.name}`};
+  $('#ru').onchange=e=>ru=e.target.checked;
   const estimate=typed=>{const o=$('#other');if(!o||(o.value&&(!typed||touched)))return;const n=num($('#amt').value);o.value=n?conv(n,cur,need):''};
-  estimate(false);$('#amt').oninput=()=>estimate(true);const o=$('#other');if(o)o.oninput=()=>touched=true;
+  estimate(false);showRound();$('#amt').oninput=()=>{estimate(true);showRound()};const o=$('#other');if(o)o.oninput=()=>{touched=true;showRound()};
   const tg=$('#tag');if(tg)tg.onchange=()=>tagTouched=true;
   for(const id of['a','to','date','c']){const x=$('#'+id);if(x)x.onchange=()=>{if(id==='a'&&type!=='transfer'&&isNew)cur=curOf(x.value);if(id==='a'||id==='to'){if($('#other'))$('#other').value='';touched=false}draw()}}
   $$('[data-type]').forEach(b=>b.onclick=()=>{type=b.dataset.type;draw()});
@@ -137,8 +147,9 @@ function editTx(t,preset){
    if(n.date!==t.date)delete n.nd;
    if(isNew)S.tx.push(n);else{S.tx[S.tx.findIndex(x=>x.id===t.id)]=n;
     if(n.key&&(n.cat!==t.cat||n.type!==t.type||n.to!==t.to))learn(n)}
+   if(isNew||!t.roundOf)setRoundUp(n,ru);
    save();close()};
-  const del=$('#del');if(del)del.onclick=()=>{if(confirm('Delete this entry?')){S.tx=S.tx.filter(x=>x.id!==t.id);save();close()}};
+  const del=$('#del');if(del)del.onclick=()=>{if(confirm('Delete this entry?')){S.tx=S.tx.filter(x=>x.id!==t.id&&(x.roundOf!==t.id||x.key));save();close()}};
  };
  D.innerHTML='';draw();
 }
@@ -193,11 +204,12 @@ function viewAcc(a){
  <label>Name</label><input id="n" value="${esc(a.name)}"><label>Kind</label><select id="k">${opts(TYPES,a.type)}</select><label>Target (${a.cur==='EUR'?'€':'£'}, optional)</label><input id="t" inputmode="decimal" value="${a.target??''}">
  <label>Real balance today (${a.cur==='EUR'?'€':'£'}), if different</label><input id="s" inputmode="decimal" placeholder="${bal(a)}">
  <label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="i" ${a.include?'checked':''}> Count as spending money</label>
+ <label>Round up payments into</label><select id="ru2">${opts([['','Off'],...S.accounts.filter(x=>x!==a).map(x=>[x.id,x.name])],a.roundTo||'')}</select>
  <button class="g" id="ok">Save changes</button><button class="g x" id="del">Delete</button>${r.length?`<h2>Recent</h2>${r.map(txRow).join('')}`:''}`);
  const other=S.accounts.find(x=>x.id!==a.id&&x.type==='current')?.id||a.id;
  $('#in').onclick=()=>editTx(null,{type:'transfer',acc:other,to:a.id,cat:'Transfer'});
  $('#out').onclick=()=>editTx(null,{type:'transfer',acc:a.id,to:other,cat:'Transfer'});
- $('#ok').onclick=()=>{a.name=$('#n').value.trim()||a.name;a.type=$('#k').value;if(a.type==='pension')$('#i').checked=false;a.target=num($('#t').value);a.include=$('#i').checked;const v=num($('#s').value);if(v!=null)a.opening=Math.round((a.opening+v-bal(a))*100)/100;save();close()};
+ $('#ok').onclick=()=>{a.name=$('#n').value.trim()||a.name;a.type=$('#k').value;if(a.type==='pension')$('#i').checked=false;a.target=num($('#t').value);a.include=$('#i').checked;a.roundTo=$('#ru2').value;const v=num($('#s').value);if(v!=null)a.opening=Math.round((a.opening+v-bal(a))*100)/100;save();close()};
  $('#del').onclick=()=>{if(S.tx.some(t=>t.acc===a.id||t.to===a.id))return alert('This one has entries, so it cannot be deleted. Move the money out and rename it instead.');
   if(S.accounts.length>1&&confirm('Delete '+a.name+'?')){S.accounts=S.accounts.filter(x=>x!==a);save();close()}};
 }
