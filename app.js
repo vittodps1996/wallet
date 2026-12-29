@@ -28,8 +28,16 @@ function migrate(){for(const r of S.recurring){if(r.every)continue;r.every=({Ann
 const sameAs=(r,date)=>S.tx.some(t=>t.acc===r.acc&&Math.abs(t.amt-r.amt)<.01&&Math.abs(new Date(t.date)-new Date(date))<=5*864e5&&!t.nd&&(!t.rec||t.rec===r.id));
 function record(r,date){let amt=r.amt;if(r.type==='debt'){const d=debtOf(r.debt);if(!d)return;amt=Math.min(amt,owedOn(d,date).owed);if(amt<=0.005)return}
  S.tx.push(withFx({id:uid(),type:r.type,acc:r.acc,...(r.type==='transfer'?{to:r.to}:{}),cat:r.cat,desc:r.desc,amt,date,rec:r.id,...(r.type==='debt'?{debt:r.debt,ts:Date.now()}:{})}))}
+const balAt=(a,date)=>bal(a)-(bal(a)-a.opening-S.tx.reduce((s,t)=>{if(t.h||t.date>date)return s;
+ if(t.acc===a.id)s+=t.type==='income'?t.amt:-t.amt;if(t.type==='transfer'&&t.to===a.id)s+=t.amt2??t.amt;return s},0));
+function postInterest(){let n=0;for(const a of S.accounts){if(!a.rate||!a.intNext)continue;
+ while(a.intNext<today().slice(0,7)){const[y,m]=a.intNext.split('-').map(Number),days=new Date(y,m,0).getDate();let v=0;
+  for(let d=1;d<=days;d++)v+=Math.max(0,balAt(a,a.intNext+'-'+String(d).padStart(2,'0')))*a.rate/36500;
+  v=r2(v);if(v>0){if(!S.categories.some(c=>c.name==='Interest'))S.categories.push({name:'Interest',kind:'income',budget:null,months:{}});
+   S.tx.push(withFx({id:uid(),type:'income',acc:a.id,cat:'Interest',desc:'Interest · '+a.name,amt:v,date:a.intNext+'-'+days,intFor:a.intNext}))}
+  a.intNext=iso(new Date(y,m,1,12)).slice(0,7);n++}}return n}
 function post(){if(!S)return 0;migrate();let n=0,moved=false;for(const r of S.recurring){if(!r.active||!r.auto||!r.next||!acc(r.acc)||(r.type==='transfer'&&!acc(r.to))||(r.type==='debt'&&!debtOf(r.debt)))continue;
- for(let i=0;i<120&&r.next<=today();i++){if(!sameAs(r,r.next)){record(r,r.next);n++}r.next=addMonths(r.next,r.every,r.day);moved=true}}if(moved)save();return n}
+ for(let i=0;i<120&&r.next<=today();i++){if(!sameAs(r,r.next)){record(r,r.next);n++}r.next=addMonths(r.next,r.every,r.day);moved=true}}const k=postInterest();if(moved||k)save();return n+k}
 const freq=n=>n===1?'Every month':n===12?'Every year':n===24?'Every 2 years':`Every ${n} months`;
 const nice=d=>new Date(d+'T12:00').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});
 function recRow(r){return `<div class="row" data-editrec="${r.id}"><div><span class="t">${esc(r.desc)}</span><small class="${r.next?'':'bad'}">${freq(r.every)} · ${esc(acc(r.acc)?.name)}<br>${!r.active?'Paused':!r.next?'Set the next date':(r.auto?'Automatic on ':'Due ')+nice(r.next)}</small></div><span class="amt ${r.type==='income'?'good':''}">${r.type==='income'?'+':''}${money(r.amt,curOf(r.acc))}</span></div>`}
@@ -204,17 +212,20 @@ function viewAcc(a){
  <label>Name</label><input id="n" value="${esc(a.name)}"><label>Kind</label><select id="k">${opts(TYPES,a.type)}</select><label>Target (${a.cur==='EUR'?'€':'£'}, optional)</label><input id="t" inputmode="decimal" value="${a.target??''}">
  <label>Real balance today (${a.cur==='EUR'?'€':'£'}), if different</label><input id="s" inputmode="decimal" placeholder="${bal(a)}">
  <label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="i" ${a.include?'checked':''}> Count as spending money</label>
+ ${a.type==='card'||a.type==='pension'?'':`<label>Fixed interest, % a year, paid monthly (empty = none)</label><input id="ir" inputmode="decimal" value="${a.rate??''}">`}
+ <button class="g" id="mr">Add a regular payment into this</button>
  <label>Round up payments into</label><select id="ru2">${opts([['','Off'],...S.accounts.filter(x=>x!==a).map(x=>[x.id,x.name])],a.roundTo||'')}</select>
  <button class="g" id="ok">Save changes</button><button class="g x" id="del">Delete</button>${r.length?`<h2>Recent</h2>${r.map(txRow).join('')}`:''}`);
  const other=S.accounts.find(x=>x.id!==a.id&&x.type==='current')?.id||a.id;
  $('#in').onclick=()=>editTx(null,{type:'transfer',acc:other,to:a.id,cat:'Transfer'});
  $('#out').onclick=()=>editTx(null,{type:'transfer',acc:a.id,to:other,cat:'Transfer'});
- $('#ok').onclick=()=>{a.name=$('#n').value.trim()||a.name;a.type=$('#k').value;if(a.type==='pension')$('#i').checked=false;a.target=num($('#t').value);a.include=$('#i').checked;a.roundTo=$('#ru2').value;const v=num($('#s').value);if(v!=null)a.opening=Math.round((a.opening+v-bal(a))*100)/100;save();close()};
+ $('#ok').onclick=()=>{a.name=$('#n').value.trim()||a.name;a.type=$('#k').value;if(a.type==='pension')$('#i').checked=false;a.target=num($('#t').value);a.include=$('#i').checked;a.roundTo=$('#ru2').value;const rt=$('#ir')?num($('#ir').value):null;if(rt>0){if(!a.rate)a.intNext=today().slice(0,7);a.rate=rt}else{delete a.rate;delete a.intNext}const v=num($('#s').value);if(v!=null)a.opening=Math.round((a.opening+v-bal(a))*100)/100;save();post();close()};
+ $('#mr').onclick=()=>editRec(null,{type:'transfer',acc:other,to:a.id,cat:'Transfer',desc:'Into '+a.name});
  $('#del').onclick=()=>{if(S.tx.some(t=>t.acc===a.id||t.to===a.id))return alert('This one has entries, so it cannot be deleted. Move the money out and rename it instead.');
   if(S.accounts.length>1&&confirm('Delete '+a.name+'?')){S.accounts=S.accounts.filter(x=>x!==a);save();close()}};
 }
-function editRec(r){
- const n=r?{...r}:{desc:'',amt:'',type:'expense',every:1,next:today(),auto:true,active:true,acc:S.accounts[0].id,cat:'Home & Bills'};
+function editRec(r,preset){
+ const n=r?{...r}:{desc:'',amt:'',type:'expense',every:1,next:today(),auto:true,active:true,acc:S.accounts[0].id,cat:'Home & Bills',...preset};
  let type=n.type;
  const draw=()=>{
   const val=(id,d)=>$('#'+id)?.value??d,chk=(id,d)=>$('#'+id)?.checked??d;
@@ -293,6 +304,8 @@ function parseStatement(text,account,flip){
  return out}
 function mergeInfo(items){const known=new Set([...S.tx.map(t=>t.key).filter(Boolean),...S.seen]),used=new Set();
  return items.map(x=>{if(known.has(x.key))return{...x,dup:true};
+  const est=x.dir==='in'&&/interest/i.test(x.desc)&&S.tx.find(t=>t.intFor&&!t.key&&!used.has(t.id)&&t.acc===x.acc&&Math.abs(new Date(t.date)-new Date(x.date))<=5*864e5);
+  if(est){used.add(est.id);return{...x,match:est.id}}
   const m=S.tx.find(t=>!t.key&&!t.h&&!used.has(t.id)&&Math.abs(t.amt)===Math.abs(x.amt)&&(t.acc===x.acc||(t.to&&t.to===x.to))&&Math.abs(new Date(t.date)-new Date(x.date))<=3*864e5);
   if(m){used.add(m.id);return{...x,match:m.id}}return{...x,old:x.date<S.cutover}})}
 function importStart(){
@@ -312,7 +325,7 @@ function review(items,account){
   $$('[data-c]').forEach(s=>{const x=fresh[s.dataset.c],v=s.value;if(v.startsWith('debt:')){if(x.debt!==v.slice(5)){Object.assign(x,{type:'debt',debt:v.slice(5),cat:'Debt repayment'});learn(x)}}else if(v!==x.cat){if(x.type==='debt'){x.type='expense';delete x.debt}x.cat=v;learn(x)}});
   const chosen=$$('[data-i]').filter(c=>c.checked).map(c=>fresh[c.dataset.i]);
   for(const x of chosen){const{unsure,refund,old,balance,time,...t}=x;if(old)t.h=true;S.tx.push(autoTag(withFx(t)))}
-  for(const x of matched){const t=S.tx.find(t=>t.id===x.match);if(t)t.key=x.key}
+  for(const x of matched){const t=S.tx.find(t=>t.id===x.match);if(t){t.key=x.key;if(t.intFor)t.amt=Math.abs(x.amt)}}
   save();
   const withBal=items.filter(x=>x.balance!=null);let note='';
   if(withBal.length){const last=withBal.reduce((a,b)=>(b.date+b.time)>=(a.date+a.time)?b:a),a=acc(account),now=bal(a);
@@ -420,6 +433,20 @@ function editDebt(d){
   save();post();close();if(!link&&from)pastPayments(o);else viewDebt(o)};
  if(d)$('#del').onclick=()=>{if(confirm('Delete '+d.name+'? Its automatic payment is paused.')){S.debts=S.debts.filter(x=>x!==d);S.recurring.forEach(r=>{if(r.debt===d.id)r.active=false});save();close()}};
 }
+/* savings planner: a what-if that changes nothing in the accounts */
+function planner(){S.plan=S.plan||{months:{}};
+ const saving=S.accounts.filter(SAVE),have=r2(sum(saving,B)),avg=S.plan.yield??(have>0?r2(sum(saving,a=>Math.max(0,B(a))*(a.rate||0))/have):0);
+ const c={start:have,rate:avg,years:5,monthly:200,target:null,...S.plan.calc};
+ const f=(id,l,v)=>`<label>${l}</label><input id="${id}" inputmode="decimal" value="${v??''}">`;
+ sheet('Savings planner',`<p><small>A what-if only. Your accounts and forecast stay as they are.</small></p>${f('cs',`Starting amount (${SYM})`,c.start)}${f('cm',`You save each month (${SYM})`,c.monthly)}${f('cr','Average interest, % a year',c.rate)}${f('cy','Over how many years',c.years)}${f('ct',`Target (${SYM}, optional)`,c.target)}<div id="res"></div>`);
+ const calc=()=>{const start=num($('#cs').value)||0,monthly=num($('#cm').value)||0,rate=num($('#cr').value)||0,years=Math.min(50,num($('#cy').value)||0),target=num($('#ct').value),n=Math.round(years*12),i=rate/1200;
+  S.plan.calc={start,monthly,rate,years,target};save();
+  if(n<1){$('#res').innerHTML='';return}
+  const grow=k=>start*Math.pow(1+i,k),unit=k=>i?(Math.pow(1+i,k)-1)/i:k,at=(k,m)=>grow(k)+m*unit(k),end=at(n,monthly),need=target?Math.ceil(Math.max(0,(target-grow(n))/unit(n))*100)/100:null;
+  const rows=[];for(let k=12;k<n+12;k+=12){const m=Math.min(k,n);rows.push(`<div class="row" style="cursor:default"><div>After ${m%12?m+' months':m/12+(m===12?' year':' years')}<br><small>Put in ${F(start+monthly*m)} · Interest ${F(at(m,monthly)-start-monthly*m)}</small></div><span class="amt">${F(at(m,monthly))}</span></div>`)}
+  $('#res').innerHTML=`<div class="hero" style="margin-top:14px">${target?`<small>To reach ${F(target)} save each month</small><b>${F(need)}</b><small>Saving ${F(monthly)} gets you ${F(end)}</small>`:`<small>You would have</small><b>${F(end)}</b><small>${F(end-start-monthly*n)} of it is interest</small>`}</div><div class="card">${rows.join('')}</div><button class="g" id="mk">Set up ${F(need??monthly)} a month as a recurring transfer</button>`;
+  $('#mk').onclick=()=>editRec(null,{type:'transfer',amt:need??monthly,desc:'Monthly saving',cat:'Transfer',acc:S.accounts.find(a=>a.type==='current')?.id||S.accounts[0].id,to:saving[0]?.id})};
+ for(const id of ['cs','cm','cr','cy','ct'])$('#'+id).oninput=calc;calc()}
 /* what you own */
 function netWorth(){const A=S.assets||[],money=sum(S.accounts.filter(a=>!PENS(a)),B),pension=sum(S.accounts.filter(PENS),B),own=sum(A,a=>a.value),owed=sum(S.debts||[],owedNow),net=money+own-owed;
  const row=(n,v,note)=>`<div class="row" style="cursor:default"><div>${n}${note?`<br><small>${note}</small>`:''}</div><span class="amt ${v<0?'bad':''}">${F(v)}</span></div>`;
@@ -457,16 +484,19 @@ let years=1;
 function project(){
  const A=assumptions(),now=new Date();let spend=sum(S.accounts.filter(a=>a.include&&!PENS(a)),B),savings=sum(S.accounts.filter(a=>SAVE(a)&&!a.include),B),pension=sum(S.accounts.filter(PENS),B),grown=0;
  const pot=id=>{const a=acc(id);return !a?null:PENS(a)?'pension':a.include?'spend':'save'};
+ const own=A.p.allSame?[]:S.accounts.filter(a=>a.rate&&!PENS(a)&&a.type!=='card').map(a=>({a,v:B(a)}));
+ const move=(id,v)=>own.forEach(x=>{if(x.a.id===id)x.v+=v});
  const loans=(S.debts||[]).map(d=>({d,s:schedule(d),left:owedNow(d)}));
  const g=y=>Math.pow(1+(y||0)/100,1/12)-1,gs=g(A.p.yield),gp=g(A.p.pyield);
  const rows=[];for(let i=1;i<=years*12;i++){const ym=iso(new Date(now.getFullYear(),now.getMonth()+i,1,12)).slice(0,7),o=A.p.months[ym]||{};
   let inc=0,out=0,d={spend:0,save:0,pension:0};
-  const is=Math.max(0,savings)*gs,ip=Math.max(0,pension)*gp;savings+=is;pension+=ip;grown+=is+ip;
+  const is=Math.max(0,savings-sum(own.filter(x=>pot(x.a.id)==='save'),x=>x.v))*gs,ip=Math.max(0,pension)*gp;savings+=is;pension+=ip;grown+=is+ip;
+  for(const x of own){const it=Math.max(0,x.v)*x.a.rate/1200;x.v+=it;if(pot(x.a.id)==='spend')spend+=it;else savings+=it;grown+=it}
   const salary=o.income??A.salary;if(salary!=null){inc+=salary;d.spend+=salary}
   for(const r of A.rec){if(r.type==='debt')continue;const v=FX(r)*occurrences(r,ym);if(!v)continue;const where=pot(r.acc);
-   if(r.type==='income'){if(r.cat==='Salary'&&salary!=null)continue;inc+=v;if(where)d[where]+=v}
-   else if(r.type==='expense'){out+=v;if(where)d[where]-=v}
-   else{const to=pot(r.to);if(where)d[where]-=v;if(to)d[to]+=v}}
+   if(r.type==='income'){if(r.cat==='Salary'&&salary!=null)continue;inc+=v;if(where)d[where]+=v;move(r.acc,v)}
+   else if(r.type==='expense'){out+=v;if(where)d[where]-=v;move(r.acc,-v)}
+   else{const to=pot(r.to);if(where)d[where]-=v;if(to)d[to]+=v;move(r.acc,-v);move(r.to,v)}}
   for(const x of loans){if(!x.s.link)continue;const v=x.s.byMonth[ym]||0,where=pot(x.s.link.acc);out+=v;if(where)d[where]-=v}
   out+=A.spend+(o.extra||0);d.spend-=A.spend+(o.extra||0)+A.save;d.save+=A.save;
   spend+=d.spend;savings+=d.save;pension+=d.pension;rows.push({ym,inc,out,save:d.save,spend,savings,pension,o,grown})}
@@ -479,23 +509,24 @@ function forecast(){const{A,rows,owedEnd}=project(),end=rows.at(-1),neg=rows.fin
  const monthly=rows.map(r=>`<div class="row" data-plan="${r.ym}"><div><span class="t">${mName(r.ym)}${r.o.income!=null||r.o.extra?' *':''}</span><small>In ${F(r.inc)} · Out ${F(r.out)}${r.save?' · Saved '+F(r.save):''}</small></div><div style="text-align:right"><span class="amt ${r.spend<0?'bad':''}">${F(r.spend)}</span><br><small>+ ${F(r.savings)} saved</small></div></div>`).join('');
  const yearly=()=>{const by={};rows.forEach(r=>{const y=r.ym.slice(0,4),o=by[y]=by[y]||{inc:0,out:0};o.inc+=r.inc;o.out+=r.out;o.last=r});return Object.entries(by).map(([y,o])=>`<div class="row" style="cursor:default"><div><span class="t">${y}</span><small>In ${F(o.inc)} · Out ${F(o.out)}</small></div><div style="text-align:right"><span class="amt">${F(o.last.spend)}</span><br><small>+ ${F(o.last.savings)} saved</small></div></div>`).join('')};
  return `<h1>Forecast</h1><div class="seg">${[1,5,10].map(n=>`<button data-years="${n}" class="${years===n?'on':''}">${n} year${n>1?'s':''}</button>`).join('')}</div>
+ <button class="g" id="planner" data-do="planner" style="margin:0 0 10px">Savings planner: how much should I save?</button>
  <div class="hero"><small>By ${mName(end.ym)}</small><b>${F(end.spend+end.savings)}</b><small>Spending money ${F(end.spend)} · Savings ${F(end.savings)}<br>Pension, separate: ${F(end.pension)}${end.grown?'<br>Includes '+F(end.grown)+' of returns':''}${(S.debts||[]).length?'<br>Debts left: '+F(owedEnd):''}</small></div>
  ${neg?`<div class="banner">Spending money goes below zero in ${mName(neg.ym)}.</div>`:''}
- <div class="card">${[['Expected salary',A.salaryFrom,A.salary==null?'Recurring':F(A.salary)],['Day-to-day spending',A.spendFrom,F(A.spend)],['Extra savings a month','On top of recurring transfers',F(A.save)],['Yearly return','Savings and investments · pension',(A.p.yield||0)+'% · '+(A.p.pyield||0)+'%']].map(([a,b,c])=>`<div class="row" data-do="assume"><div>${a}<br><small>${b}</small></div><span class="amt">${c}</span></div>`).join('')}</div>
+ <div class="card">${[['Expected salary',A.salaryFrom,A.salary==null?'Recurring':F(A.salary)],['Day-to-day spending',A.spendFrom,F(A.spend)],['Extra savings a month','On top of recurring transfers',F(A.save)],['Average yearly return',A.p.allSame?'All savings · pension':[...S.accounts.filter(a=>a.rate).map(a=>esc(a.name)+' '+a.rate+'%'),'Other savings · pension'].join('<br>'),(A.p.yield||0)+'% · '+(A.p.pyield||0)+'%']].map(([a,b,c])=>`<div class="row" data-do="assume"><div>${a}<br><small>${b}</small></div><span class="amt">${c}</span></div>`).join('')}</div>
  <button class="g" data-do="assume" style="margin:0 0 10px">Change these</button>
  <div class="card">${line(rows)}<p class="note"><small><i class="dot" style="background:var(--acc)"></i>Spending money <i class="dot" style="background:#8b8fd8"></i>Savings</small></p></div>
  <h2>${years===1?'Month by month · tap to adjust':'Year by year'}</h2><div class="card">${years===1?monthly:yearly()}</div>
  <p class="note"><small>An estimate from your current balances, starting next month. Returns are your assumption and investments can also fall. Salary and spending stay flat unless you change a month.</small></p>`}
 function editAssumptions(){const{A}=assumptions()&&{A:assumptions()};
- sheet('Forecast settings',`<label>Expected salary a month (${SYM}), empty = automatic</label><input id="i" inputmode="decimal" value="${A.p.income??''}"><label>Day-to-day spending a month (${SYM}), empty = automatic</label><input id="s" inputmode="decimal" value="${A.p.spend??''}"><label>Extra savings a month (${SYM})</label><input id="v" inputmode="decimal" value="${A.p.save??''}"><label>Expected yearly return on savings and investments (%)</label><input id="y" inputmode="decimal" value="${A.p.yield??''}"><label>Expected yearly return on pension (%)</label><input id="py" inputmode="decimal" value="${A.p.pyield??''}"><button class="p" id="ok">Save</button>`);
- $('#ok').onclick=()=>{S.plan.income=num($('#i').value);S.plan.spend=num($('#s').value);S.plan.save=num($('#v').value);S.plan.yield=num($('#y').value);S.plan.pyield=num($('#py').value);save();close()};}
+ sheet('Forecast settings',`<label>Expected salary a month (${SYM}), empty = automatic</label><input id="i" inputmode="decimal" value="${A.p.income??''}"><label>Day-to-day spending a month (${SYM}), empty = automatic</label><input id="s" inputmode="decimal" value="${A.p.spend??''}"><label>Extra savings a month (${SYM})</label><input id="v" inputmode="decimal" value="${A.p.save??''}"><label>Average yearly return on savings and investments without their own rate (%)</label><input id="y" inputmode="decimal" value="${A.p.yield??''}"><label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="as" ${A.p.allSame?'checked':''}> Use this one rate for all savings instead</label><label>Expected yearly return on pension (%)</label><input id="py" inputmode="decimal" value="${A.p.pyield??''}"><button class="p" id="ok">Save</button>`);
+ $('#ok').onclick=()=>{S.plan.income=num($('#i').value);S.plan.spend=num($('#s').value);S.plan.save=num($('#v').value);S.plan.yield=num($('#y').value);S.plan.allSame=$('#as').checked;S.plan.pyield=num($('#py').value);save();close()};}
 function editPlanMonth(ym){const A=assumptions(),o=A.p.months[ym]||{};
  sheet(mName(ym),`<label>Salary this month (${SYM}), if different</label><input id="i" inputmode="decimal" value="${o.income??''}"><label>Extra one-off costs (${SYM}), such as a holiday</label><input id="x" inputmode="decimal" value="${o.extra??''}"><button class="p" id="ok">Save</button>`);
  $('#ok').onclick=()=>{const income=num($('#i').value),extra=num($('#x').value);if(income==null&&!extra)delete A.p.months[ym];else A.p.months[ym]={...(income!=null?{income}:{}),...(extra?{extra}:{})};save();close()};}
 views.forecast=forecast;
 views.wealth=()=>`<h1>Wealth</h1><div class="seg">${[['overview','Overview'],['accounts','Accounts'],['debts','Debts'],['net','Net worth']].map(([k,l])=>`<button data-seg="${k}" class="${seg===k?'on':''}">${l}</button>`).join('')}</div>${seg==='overview'?overview():seg==='accounts'?views.pots():seg==='debts'?debts():netWorth()}`;
-document.addEventListener('click',e=>{const el=e.target.closest('[data-seg],[data-debt],[data-plan],[data-month],[data-years],[data-asset],[data-do="newdebt"],[data-do="newasset"],[data-do="assume"]');if(!el||!S)return;const x=el.dataset;
- if(x.seg){seg=x.seg;render()}else if(x.debt)viewDebt(debtOf(x.debt));else if(x.years){years=+x.years;render()}else if(x.asset)editAsset(S.assets.find(a=>a.id===x.asset));else if(x.do==='newasset')editAsset();else if(x.plan)editPlanMonth(x.plan);else if(x.month){month=x.month;render()}else if(x.do==='newdebt')editDebt();else editAssumptions()});
+document.addEventListener('click',e=>{const el=e.target.closest('[data-seg],[data-debt],[data-plan],[data-month],[data-years],[data-asset],[data-do="newdebt"],[data-do="newasset"],[data-do="assume"],[data-do="planner"]');if(!el||!S)return;const x=el.dataset;
+ if(x.seg){seg=x.seg;render()}else if(x.debt)viewDebt(debtOf(x.debt));else if(x.years){years=+x.years;render()}else if(x.asset)editAsset(S.assets.find(a=>a.id===x.asset));else if(x.do==='newasset')editAsset();else if(x.do==='planner')planner();else if(x.plan)editPlanMonth(x.plan);else if(x.month){month=x.month;render()}else if(x.do==='newdebt')editDebt();else editAssumptions()});
 navigator.storage?.persist?.();
 post();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&post()&&!D.open)render()});
